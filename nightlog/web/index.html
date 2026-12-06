@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Nightlog</title>
+<style>
+:root{--bg:#EEF1F6;--card:#fff;--ink:#1B2740;--mute:#5B6784;--line:#CBD3E1;--acc:#2F4BD8;--ok:#2E7D5B;--low:#B5532A}
+@media(prefers-color-scheme:dark){:root{--bg:#141B2D;--card:#1C2540;--ink:#E8ECF5;--mute:#9AA6C0;--line:#2C3754;--acc:#8FA4FF;--ok:#6FCF9F;--low:#F0A070}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:640px;margin:0 auto;padding:24px 16px 64px}
+h1,h2{font-family:"Iowan Old Style",Georgia,serif;font-weight:600;margin:0}
+h1{font-size:2rem}h2{font-size:1.25rem;margin-bottom:12px}
+section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:20px;margin-top:20px}
+label{display:block;font-size:.9rem;color:var(--mute);margin:12px 0 4px}
+input,button{font:inherit;color:inherit}
+input[type=date],input[type=time],input[type=number],input[type=email],input[type=password],input[type=text]{width:100%;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--bg)}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.feel{display:flex;gap:6px;flex-wrap:wrap}
+.feel label{margin:0;display:flex;align-items:center;gap:6px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;cursor:pointer;color:var(--ink)}
+.feel input:checked+span{font-weight:700;color:var(--acc)}
+button{background:var(--acc);color:var(--card);border:0;border-radius:8px;padding:12px 18px;margin-top:16px;cursor:pointer}
+button.ghost{background:none;color:var(--acc);padding:0;margin:0}
+:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+ul{padding-left:20px;margin:0}li{margin:6px 0}
+#msg{color:var(--low);min-height:1.4em}
+svg{width:100%;height:auto;display:block}
+</style></head><body><main>
+<h1>Nightlog</h1><p style="color:var(--mute)">Log your sleep each morning. See what's helping and what isn't.</p>
+<div id="app"></div></main>
+<script>
+const $ = (s) => document.querySelector(s);
+let CFG;
+
+const idp = async (target, body) => {
+  const r = await fetch(`https://cognito-idp.${CFG.region}.amazonaws.com/`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-amz-json-1.1', 'X-Amz-Target': 'AWSCognitoIdentityProviderService.' + target },
+    body: JSON.stringify(body),
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.message || 'Request failed');
+  return j;
+};
+function signOut() { sessionStorage.removeItem('tok'); authView(); }
+function authView(mode = 'in', email = '') {
+  const up = mode === 'up', cf = mode === 'confirm';
+  $('#app').innerHTML = `<section><h2>${cf ? 'Check your email' : up ? 'Create account' : 'Sign in'}</h2><form id="a">
+    <label for="em">Email</label><input id="em" type="email" value="${esc(email)}" required>
+    ${cf ? '<label for="cd">Verification code from your email</label><input id="cd" type="text" inputmode="numeric" required>'
+         : `<label for="pw">Password${up ? ' (8+ characters, with a letter and a number)' : ''}</label><input id="pw" type="password" minlength="8" required>`}
+    <button type="submit">${cf ? 'Confirm' : up ? 'Sign up' : 'Sign in'}</button><p id="msg" role="alert"></p></form>
+    ${cf ? '' : `<p><button class="ghost" id="sw">${up ? 'Have an account? Sign in' : 'New here? Create an account'}</button></p>`}</section>`;
+  $('#a').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const em = $('#em').value.trim();
+    try {
+      if (cf) { await idp('ConfirmSignUp', { ClientId: CFG.clientId, Username: em, ConfirmationCode: $('#cd').value.trim() }); return authView('in', em); }
+      const pw = $('#pw').value;
+      if (up) { await idp('SignUp', { ClientId: CFG.clientId, Username: em, Password: pw, UserAttributes: [{ Name: 'email', Value: em }] }); return authView('confirm', em); }
+      const r = await idp('InitiateAuth', { AuthFlow: 'USER_PASSWORD_AUTH', ClientId: CFG.clientId, AuthParameters: { USERNAME: em, PASSWORD: pw } });
+      sessionStorage.setItem('tok', r.AuthenticationResult.IdToken);
+      render();
+    } catch (e) { $('#msg').textContent = e.message; }
+  };
+  const sw = $('#sw'); if (sw) sw.onclick = () => authView(up ? 'in' : 'up');
+}
+async function api(path, opt = {}) {
+  const r = await fetch(CFG.api + path, { ...opt, headers: { authorization: 'Bearer ' + sessionStorage.getItem('tok'), 'content-type': 'application/json' } });
+  if (r.status === 401) { signOut(); throw new Error('Session expired. Please sign in again.'); }
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || 'Request failed');
+  return j;
+}
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
+
+function chart(es) {
+  const d = es.slice(-14), W = 600, H = 180, bw = W / 14;
+  const y = (h) => H - 20 - (h / 10) * (H - 30);
+  const bars = d.map((e, i) => {
+    const h = e.sleepMin / 60;
+    return `<rect x="${i*bw+6}" y="${y(h)}" width="${bw-12}" height="${H-20-y(h)}" rx="3" fill="${h>=7?'var(--ok)':'var(--low)'}"><title>${esc(e.date)}: ${h.toFixed(1)}h</title></rect>`;
+  }).join('');
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Hours slept, last 14 logs. Green bars reached 7 hours."><line x1="0" x2="${W}" y1="${y(7)}" y2="${y(7)}" stroke="var(--mute)" stroke-dasharray="4 4"/><text x="${W-4}" y="${y(7)-5}" text-anchor="end" font-size="12" fill="var(--mute)">7h</text>${bars}</svg>`;
+}
+
+async function render() {
+  const { entries, insights } = await api('/entries');
+  const stats = insights.avgHours ? `<p>Average <b>${insights.avgHours}h</b> a night. Average wake-up feeling <b>${insights.avgFeeling}/5</b>.</p>` : '';
+  $('#app').innerHTML = `
+  <section><h2>Log last night</h2><form id="f">
+    <label for="date">Wake-up date</label><input id="date" type="date" value="${today()}" required>
+    <div class="row"><div><label for="bed">Bedtime</label><input id="bed" type="time" required></div>
+    <div><label for="wake">Wake time</label><input id="wake" type="time" required></div></div>
+    <label>How did you feel when you woke up?</label>
+    <div class="feel">${['Wrecked','Groggy','Okay','Good','Rested'].map((t,i)=>`<label><input type="radio" name="feel" value="${i+1}" ${i==2?'checked':''}><span>${t}</span></label>`).join('')}</div>
+    <div class="row"><div><label for="nap">Nap yesterday (minutes)</label><input id="nap" type="number" min="0" max="600" value="0"></div>
+    <div><label for="caf">Last caffeine yesterday</label><input id="caf" type="time"></div></div>
+    <button type="submit">Save entry</button><p id="msg" role="alert"></p></form></section>
+  <section><h2>Your trends</h2>${entries.length ? chart(entries) + stats : '<p>No entries yet. Save your first one above.</p>'}</section>
+  <section><h2>Tips for you</h2><ul>${insights.tips.map((t) => `<li>${esc(t)}</li>`).join('')}</ul></section>
+  <section><h2>Recent entries</h2><ul>${entries.slice().reverse().slice(0,7).map((e)=>`<li>${esc(e.date)}: ${(e.sleepMin/60).toFixed(1)}h, felt ${e.feeling}/5 <button class="ghost" data-del="${esc(e.date)}">Delete</button></li>`).join('')}</ul>
+  <p><button class="ghost" id="out">Sign out</button></p></section>`;
+  $('#f').onsubmit = async (ev) => {
+    ev.preventDefault();
+    try {
+      await api('/entries', { method: 'PUT', body: JSON.stringify({ date: $('#date').value, bedtime: $('#bed').value, wakeTime: $('#wake').value, feeling: document.querySelector('input[name=feel]:checked').value, napMin: $('#nap').value || 0, lastCaffeine: $('#caf').value || null }) });
+      render();
+    } catch (e) { $('#msg').textContent = e.message; }
+  };
+  document.querySelectorAll('[data-del]').forEach((b) => b.onclick = async () => { await api('/entries/' + b.dataset.del, { method: 'DELETE' }); render(); });
+  if (CFG.local) $('#out').remove(); else $('#out').onclick = signOut;
+}
+
+(async () => {
+  CFG = await (await fetch('/config.json')).json();
+  if (!CFG.local && !sessionStorage.getItem('tok')) return authView();
+  render();
+})();
+</script></body></html>
